@@ -20,5 +20,5 @@ add_custom_target(web_files ALL
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/demo/samples" "${CMAKE_CURRENT_BINARY_DIR}/samples"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/www" "~/cmpt433/public/myApps/www"
+        "${CMAKE_CURRENT_SOURCE_DIR}/www" "$ENV{HOME}/ensc351/public/myApps/www"
     COMMENT "Copying website files")

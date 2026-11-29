@@ -5,8 +5,14 @@
 
 #include "httplib.h"
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -170,6 +176,45 @@ std::vector<PhotoInfo> listPhotos(const std::string &dir)
     return photos;
 }
 
+// Reads a binary PPM (P6, maxval 255) as written by the camera.
+// Returns false if the file isn't complete yet or isn't that format.
+bool readPpm(const fs::path &path, int &width, int &height, std::vector<unsigned char> &pixels)
+{
+    // "e" = close-on-exec, so forked programs (ffmpeg) don't inherit it
+    FILE *in = std::fopen(path.c_str(), "rbe");
+    if (!in) {
+        return false;
+    }
+    char magic[3] = "";
+    int maxval = 0;
+    bool ok = std::fscanf(in, "%2s %d %d %d", magic, &width, &height, &maxval) == 4 &&
+              std::string(magic) == "P6" && maxval == 255 && width > 0 && height > 0 &&
+              width <= 8192 && height <= 8192 && std::fgetc(in) != EOF;
+    if (ok) {
+        const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 3U;
+        pixels.resize(bytes);
+        ok = std::fread(pixels.data(), 1, bytes, in) == bytes;
+    }
+    std::fclose(in);
+    return ok;
+}
+
+void writeToFile(void *context, void *data, int size)
+{
+    std::fwrite(data, 1, static_cast<size_t>(size), static_cast<FILE *>(context));
+}
+
+bool writeJpeg(const fs::path &path, int width, int height, const unsigned char *pixels)
+{
+    FILE *out = std::fopen(path.c_str(), "wbe");
+    if (!out) {
+        return false;
+    }
+    bool ok = stbi_write_jpg_to_func(writeToFile, out, width, height, 3, pixels, 90) != 0;
+    ok = !std::ferror(out) && ok;
+    return std::fclose(out) == 0 && ok;
+}
+
 std::string photoJson(const PhotoInfo &p)
 {
     std::ostringstream o;
@@ -183,9 +228,9 @@ std::string settingsJson(const BoothSettings &s)
     std::ostringstream o;
     o << "{\"countdownSeconds\":" << s.countdownSeconds
       << ",\"flashMode\":" << q(s.flashMode)
+      << ",\"ringMode\":" << q(s.ringMode)
       << ",\"ringColor\":" << q(s.ringColor)
       << ",\"ringBrightness\":" << s.ringBrightness
-      << ",\"soundEnabled\":" << b(s.soundEnabled)
       << ",\"gestureEnabled\":" << b(s.gestureEnabled) << "}";
     return o.str();
 }
@@ -211,6 +256,14 @@ bool mergeSettings(const httplib::Request &req, BoothSettings &s, std::string &e
         }
         s.flashMode = mode;
     }
+    if (req.has_param("ringMode")) {
+        const std::string mode = toLower(req.get_param_value("ringMode"));
+        if (mode != "traffic" && mode != "solid") {
+            error = "Ring light must be traffic or solid.";
+            return false;
+        }
+        s.ringMode = mode;
+    }
     if (req.has_param("ringColor")) {
         const std::string color = toLower(req.get_param_value("ringColor"));
         if (!isHexColor(color)) {
@@ -225,13 +278,6 @@ bool mergeSettings(const httplib::Request &req, BoothSettings &s, std::string &e
             return false;
         }
         s.ringBrightness = n;
-    }
-    if (req.has_param("soundEnabled")) {
-        if (!parseBool(req.get_param_value("soundEnabled"), flag)) {
-            error = "Countdown sound must be true or false.";
-            return false;
-        }
-        s.soundEnabled = flag;
     }
     if (req.has_param("gestureEnabled")) {
         if (!parseBool(req.get_param_value("gestureEnabled"), flag)) {
@@ -326,6 +372,9 @@ bool WebServer::start()
     thread_ = std::thread([this] { server_->listen_after_bind(); });
     server_->wait_until_ready();
 
+    converting_ = true;
+    converter_ = std::thread([this] { convertLoop(); });
+
     std::printf("[web] Photo booth website on http://%s:%d  (photos: %s)\n",
                 config_.host == "0.0.0.0" ? "<board-ip>" : config_.host.c_str(), config_.port,
                 config_.photoDir.c_str());
@@ -334,6 +383,15 @@ bool WebServer::start()
 
 void WebServer::stop()
 {
+    {
+        std::lock_guard<std::mutex> lock(convertLock_);
+        converting_ = false;
+    }
+    convertWake_.notify_all();
+    if (converter_.joinable()) {
+        converter_.join();
+    }
+
     if (server_) {
         server_->stop();
     }
@@ -341,6 +399,70 @@ void WebServer::stop()
         thread_.join();
     }
     server_.reset();
+}
+
+void WebServer::convertLoop()
+{
+    // Low priority, so camera capture and the live preview come first
+    setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);
+
+    while (converting_) {
+        convertNewPhotos();
+        std::unique_lock<std::mutex> lock(convertLock_);
+        convertWake_.wait_for(lock, std::chrono::milliseconds(500), [this] { return !converting_; });
+    }
+}
+
+// Makes a .jpg next to each finished .ppm, keeping the capture time.
+void WebServer::convertNewPhotos()
+{
+    try {
+        std::error_code ec;
+        for (const auto &entry : fs::directory_iterator(config_.photoDir, ec)) {
+            if (!converting_) {
+                return;
+            }
+            const fs::path ppm = entry.path();
+            const std::string name = ppm.filename().string();
+            if (toLower(ppm.extension().string()) != ".ppm" || !entry.is_regular_file(ec) ||
+                failedPpms_.count(name)) {
+                continue;
+            }
+            fs::path jpg = ppm;
+            jpg.replace_extension(".jpg");
+            if (fs::exists(jpg, ec)) {
+                continue;
+            }
+
+            int width = 0;
+            int height = 0;
+            std::vector<unsigned char> pixels;
+            if (!readPpm(ppm, width, height, pixels)) {
+                continue; // still being written
+            }
+
+            fs::path tmp = jpg;
+            tmp += ".tmp";
+            if (!writeJpeg(tmp, width, height, pixels.data())) {
+                std::fprintf(stderr, "[web] Couldn't convert %s to JPEG\n", name.c_str());
+                failedPpms_.insert(name);
+                fs::remove(tmp, ec);
+                continue;
+            }
+            const auto captured = fs::last_write_time(ppm, ec);
+            if (!ec) {
+                fs::last_write_time(tmp, captured, ec);
+            }
+            fs::rename(tmp, jpg, ec);
+            if (ec) {
+                std::fprintf(stderr, "[web] Couldn't save %s: %s\n", jpg.filename().c_str(),
+                             ec.message().c_str());
+                fs::remove(tmp, ec);
+            }
+        }
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[web] Photo conversion error: %s\n", e.what());
+    }
 }
 
 void WebServer::registerRoutes()
@@ -378,10 +500,13 @@ void WebServer::registerRoutes()
             return;
         }
         std::error_code ec;
-        if (!fs::remove(fs::path(config_.photoDir) / name, ec)) {
+        const fs::path photo = fs::path(config_.photoDir) / name;
+        if (!fs::remove(photo, ec)) {
             sendError(res, 404, "Photo not found. It may already be deleted.");
             return;
         }
+        // Remove the camera's original too, so it isn't converted again
+        fs::remove(fs::path(photo).replace_extension(".ppm"), ec);
         std::printf("[web] Deleted photo %s\n", name.c_str());
         sendJson(res, 200, "{\"ok\":true}");
     });
@@ -412,6 +537,7 @@ void WebServer::registerRoutes()
           << "\"status\":" << b(static_cast<bool>(hooks_.getStatus))
           << ",\"settings\":" << b(hooks_.getSettings && hooks_.applySettings)
           << ",\"capture\":" << b(static_cast<bool>(hooks_.requestCapture))
+          << ",\"burst\":" << b(static_cast<bool>(hooks_.requestBurst))
           << ",\"cancel\":" << b(static_cast<bool>(hooks_.requestCancel))
           << ",\"delete\":" << b(config_.allowDelete) << "}}";
         sendJson(res, 200, o.str());
@@ -448,16 +574,24 @@ void WebServer::registerRoutes()
 
     // ---- Remote buttons ---------------------------------------------------
 
-    svr.Post("/api/capture", [this](const httplib::Request &, httplib::Response &res) {
-        if (!hooks_.requestCapture) {
+    const auto capture = [](const std::function<bool()> &request, httplib::Response &res) {
+        if (!request) {
             sendError(res, 501, "Remote capture isn't connected yet.");
             return;
         }
-        if (!hooks_.requestCapture()) {
-            sendError(res, 409, "The booth is busy. Wait for the current photo to finish.");
+        if (!request()) {
+            sendError(res, 409, "The booth is busy. Wait for the current capture to finish.");
             return;
         }
         sendJson(res, 202, "{\"ok\":true}");
+    };
+
+    svr.Post("/api/capture", [this, capture](const httplib::Request &, httplib::Response &res) {
+        capture(hooks_.requestCapture, res);
+    });
+
+    svr.Post("/api/burst", [this, capture](const httplib::Request &, httplib::Response &res) {
+        capture(hooks_.requestBurst, res);
     });
 
     svr.Post("/api/cancel", [this](const httplib::Request &, httplib::Response &res) {

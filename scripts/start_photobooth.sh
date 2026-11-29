@@ -2,10 +2,10 @@
 set -euo pipefail
 
 NFS_SOURCE="192.168.7.1:/home/vboxuser/ensc351/public"
-NFS_MOUNT="/mnt/remote"
+NFS_MOUNT="${PHOTOBOOTH_MOUNT:-/mnt/remote}"
 
 R5_NAME="79000000.r5f"
-FIRMWARE="photobooth-r5-cancel.elf"
+FIRMWARE="photobooth-r5-cancel-rproc.elf"
 APP="$NFS_MOUNT/myApps/hello_world"
 
 # Ensure script is running as root

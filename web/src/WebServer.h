@@ -3,8 +3,12 @@
 // Author: Ambardeep Chahal, AEPB team (ENSC 351, Fall 2026)
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -18,10 +22,10 @@ namespace web {
 struct BoothSettings {
     int countdownSeconds = 3;          // 1..10
     std::string flashMode = "auto";    // "auto" (use light sensor) | "on" | "off"
-    std::string ringColor = "#ffffff"; // ring light colour, "#rrggbb"
+    std::string ringMode = "traffic";  // "traffic" (green, yellow, red) | "solid"
+    std::string ringColor = "#ffffff"; // solid ring colour, "#rrggbb"
     int ringBrightness = 60;           // 0..100 %
-    bool soundEnabled = true;          // audio countdown beeps
-    bool gestureEnabled = false;       // gesture trigger (stretch goal)
+    bool gestureEnabled = false;       // wave at the camera to start
 };
 
 // Current booth state.
@@ -49,6 +53,7 @@ struct BoothHooks {
 
     // Same as the cancel button.
     std::function<void()> requestCancel;
+    std::function<bool()> requestBurst;
 };
 
 struct WebConfig {
@@ -79,12 +84,21 @@ public:
 
 private:
     void registerRoutes();
+    void convertLoop();
+    void convertNewPhotos();
 
     WebConfig config_;
     BoothHooks hooks_;
     std::unique_ptr<httplib::Server> server_;
     std::thread thread_;
     long long startTimeMs_ = 0;
+
+    // Converts the camera's .ppm photos to .jpg for browsers
+    std::thread converter_;
+    std::atomic<bool> converting_{false};
+    std::mutex convertLock_;
+    std::condition_variable convertWake_;
+    std::set<std::string> failedPpms_;
 };
 
 } // namespace web

@@ -16,6 +16,7 @@
 #include "web/web_server.h"
 
 #define MAX_SAMPLES 32
+#define BURST_COUNT 10
 #define PATH_LEN 512
 
 static volatile sig_atomic_t running = 1;
@@ -25,12 +26,12 @@ static WebStatus status = { .state = WEB_STATE_IDLE, .lightLevel = -1 };
 static WebSettings settings = {
     .countdownSeconds = 3,
     .flashMode = WEB_FLASH_AUTO,
+    .ringMode = WEB_RING_TRAFFIC_LIGHT,
     .ringRed = 255, .ringGreen = 255, .ringBlue = 255,
     .ringBrightness = 60,
-    .soundEnabled = true,
     .gestureEnabled = false,
 };
-static bool captureRequested = false;
+static int captureRequested;
 static bool cancelRequested = false;
 
 static const char *photoDir = "./photos";
@@ -88,21 +89,32 @@ static bool hook_applySettings(const WebSettings *in, char *error, int errorSize
     return true;
 }
 
-static bool hook_requestCapture(void)
+static bool queue_capture(int count)
 {
     bool accepted = false;
     pthread_mutex_lock(&lock);
     if (status.state == WEB_STATE_IDLE && !captureRequested) {
-        captureRequested = true;
+        captureRequested = count;
         accepted = true;
     }
     pthread_mutex_unlock(&lock);
     return accepted;
 }
 
+static bool hook_requestCapture(void)
+{
+    return queue_capture(1);
+}
+
+static bool hook_requestBurst(void)
+{
+    return queue_capture(BURST_COUNT);
+}
+
 static void hook_requestCancel(void)
 {
     pthread_mutex_lock(&lock);
+    captureRequested = 0;
     cancelRequested = true;
     pthread_mutex_unlock(&lock);
 }
@@ -205,7 +217,7 @@ static bool save_photo(void)
     return true;
 }
 
-static void do_capture(void)
+static void do_capture(int count)
 {
     pthread_mutex_lock(&lock);
     int total = settings.countdownSeconds;
@@ -225,7 +237,15 @@ static void do_capture(void)
     delay_ms(400);
 
     set_state(WEB_STATE_SAVING, 0, 0, NULL);
-    if (save_photo()) {
+    bool saved = true;
+    for (int i = 0; i < count; ++i) {
+        if (!save_photo()) {
+            saved = false;
+            break;
+        }
+        delay_ms(100);
+    }
+    if (saved) {
         delay_ms(300);
     } else {
         fprintf(stderr, "[booth] Couldn't save a photo. Check --samples.\n");
@@ -294,6 +314,7 @@ int main(int argc, char **argv)
         .applySettings = hook_applySettings,
         .requestCapture = hook_requestCapture,
         .requestCancel = hook_requestCancel,
+        .requestBurst = hook_requestBurst,
     };
     if (!WebServer_init(&config, &hooks)) {
         return 1;
@@ -303,12 +324,17 @@ int main(int argc, char **argv)
     while (running) {
         update_light();
         pthread_mutex_lock(&lock);
-        bool start = captureRequested;
-        captureRequested = false;
+        int count = captureRequested;
+        captureRequested = 0;
         cancelRequested = false;
+        if (count > 0) {
+            status.state = WEB_STATE_COUNTDOWN;
+            status.countdownRemaining = settings.countdownSeconds;
+            status.countdownTotal = settings.countdownSeconds;
+        }
         pthread_mutex_unlock(&lock);
-        if (start) {
-            do_capture();
+        if (count > 0) {
+            do_capture(count);
         }
         delay_ms(50);
     }
