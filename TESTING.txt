@@ -1,0 +1,71 @@
+AEPB full update
+
+This bundle contains the complete source, with GPIO settings, the website,
+wave-to-start, and the physical Start and Stop buttons integrated.
+The R5 firmware is the same resource-table-enabled ELF that booted on the
+BeagleY-AI. The Linux application needs to be built from this source.
+
+Wiring
+  Start: physical header pin 7 (GPIO4) to GND through the button.
+  Stop:  physical header pin 31 (GPIO6) to GND through the button.
+  The application enables pull-ups. The GPIO24 link to the R5 uses gpiochip1
+  on the tested board image.
+
+Build and copy (Ubuntu WSL)
+  Clone the repository in your WSL home and switch to the
+  photobooth-motion-update branch. From the repository root, run:
+
+    bash build_for_board.sh
+
+  After the build succeeds:
+
+    ssh namanrishi@192.168.7.2 'mkdir -p ~/booth-full-update'
+    scp -r ~/ensc351/public/myApps photobooth-r5-cancel-rproc.elf \
+      scripts/start_photobooth.sh \
+      namanrishi@192.168.7.2:booth-full-update/
+    ssh namanrishi@192.168.7.2
+
+Start on the BeagleY-AI
+  Stop any running booth in its terminal with Ctrl+C. In your board SSH
+  session, run:
+
+    sudo mkdir -p /mnt/photobooth-full-update
+    mountpoint -q /mnt/photobooth-full-update ||
+      sudo mount --bind "$HOME/booth-full-update" /mnt/photobooth-full-update
+    sudo chvt 1
+    sudo env PHOTOBOOTH_MOUNT=/mnt/photobooth-full-update \
+      bash ~/booth-full-update/start_photobooth.sh
+
+  Recreate the bind mount after reboot. The preview expects a 1024 x 600
+  framebuffer. FFmpeg needs the drawtext filter for the burst caption.
+  Check with: ffmpeg -hide_banner -filters | grep drawtext
+
+Controls and checks
+  Tap and release Start: one-photo countdown.
+  Hold Start for two seconds: ten-photo countdown and HDMI burst caption.
+  Release after a hold: no extra capture.
+  Press Stop during either countdown: cancel it.
+  B + Enter: ten-photo countdown. P + Enter: immediate test photo.
+  Website: http://192.168.7.2:8080
+  Take photo starts a one-photo countdown. Take burst starts a ten-photo
+  countdown and shows the burst caption on HDMI. Check for ten new photos
+  in the gallery. Use Cancel during the countdown to stop a burst.
+
+  Check saved photos in /var/lib/photobooth/photos. Check that the HDMI
+  preview returns after capture and that the caption clears on cancellation
+  and capture. For website settings, try a 5-second countdown and a solid
+  ring color.
+
+  Enable wave-to-start on the website. The HDMI preview shows a yellow
+  box in the upper right. Wait one second, then wave inside the box for
+  about one second. The hand does not need to reach the edges. The detector
+  looks for repeated movement in this area; other moving objects in the
+  box can also start a countdown. Lower your hand for the photo.
+
+  In the board terminal, look for "Camera frames received" followed by
+  "Ready for a wave; movement ...%". Movement should increase as your hand
+  moves. "Wave detected" means the countdown was requested. If there are
+  no frame messages, copy the terminal output including any FFmpeg errors.
+  Wait for the preview to return before trying again. Turn the setting off
+  to hide the box. Take photo, Take burst and the breadboard buttons still
+  use the existing capture controls.

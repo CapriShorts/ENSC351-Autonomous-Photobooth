@@ -20,7 +20,7 @@
 
   const els = {
     ring: $("ring"), leds: $("leds"), ringNumber: $("ring-number"), ringState: $("ring-state"),
-    hint: $("booth-hint"), capture: $("capture"), cancel: $("cancel"),
+    hint: $("booth-hint"), capture: $("capture"), burst: $("burst"), cancel: $("cancel"),
     readouts: $("readouts"), light: $("light-level"), flashState: $("flash-state"),
     openSettings: $("open-settings"), prints: $("prints"), empty: $("empty"),
     count: $("photo-count"), flash: document.querySelector(".flash"),
@@ -31,6 +31,7 @@
     settings: $("settings"), form: $("settings-form"), settingsError: $("settings-error"),
     settingsClose: $("settings-close"), uptime: $("uptime"),
     countdownOut: $("countdown-out"), brightnessOut: $("brightness-out"),
+    ringColorField: $("ring-color-field"),
     toast: $("toast"),
   };
 
@@ -46,7 +47,8 @@
     pollTimer: 0,
     chaseTimer: 0,
     loadingPhotos: false,
-    previewBrightness: null,  // set while the settings dialog is previewing
+    capturePending: false,
+    preview: null,            // settings being edited, shown on the ring live
   };
 
   // ------------------------------------------------------------------ API --
@@ -90,11 +92,14 @@
     }
   }
 
-  // level: 0 (off) .. 1 (fully on, at the configured brightness)
+  // level: 0 (off) .. 1 (fully on)
+  function ringSettings() {
+    return app.preview || app.settings;
+  }
+
   function setLeds(levelFor) {
-    const percent = app.previewBrightness ?? (app.settings ? app.settings.ringBrightness : 60);
-    const brightness = percent / 100;
-    const peak = 0.35 + 0.65 * brightness;
+    const s = ringSettings();
+    const peak = 0.35 + 0.65 * (s ? s.ringBrightness : 33) / 100;
     ledNodes.forEach((led, i) => {
       const level = levelFor(i);
       led.core.style.opacity = String(0.1 + level * (peak - 0.1));
@@ -122,7 +127,23 @@
   }
 
   function setRingColor(color) {
-    document.documentElement.style.setProperty("--led", color || "#ffffff");
+    document.documentElement.style.setProperty("--led", color);
+  }
+
+  // Same colours as the real ring: green, yellow, red, or one chosen colour
+  function countdownColor(remaining, total) {
+    const s = ringSettings();
+    if (s && s.ringMode === "solid") return s.ringColor;
+    if (remaining <= 1) return "#ff4d4d";
+    const left = remaining / total;
+    if (left > 2 / 3) return "#3ddc6b";
+    if (left > 1 / 3) return "#ffd23f";
+    return "#ff4d4d";
+  }
+
+  function idleColor() {
+    const s = ringSettings();
+    return s && s.ringMode === "solid" ? s.ringColor : "#ffffff";
   }
 
   function fireFlash() {
@@ -134,9 +155,15 @@
   // --------------------------------------------------------------- Status --
 
   function describeIdleHint() {
-    return app.features.capture
-      ? "Press the green button on the booth, or tap Take photo."
-      : "Press the green button on the booth.";
+    const actions = [
+      "Press the green button",
+      app.features.capture && "tap Take photo",
+      app.features.burst && "tap Take burst",
+      app.settings && app.settings.gestureEnabled && "wave inside the yellow box for about one second",
+    ].filter(Boolean);
+    const last = actions.pop();
+    if (actions.length === 0) return last + " on the booth.";
+    return actions.join(", ") + (actions.length > 1 ? ", or " : " or ") + last + ".";
   }
 
   function renderStatus() {
@@ -155,6 +182,7 @@
       hint = "Can't reach the booth. Check that you're on the same Wi-Fi network.";
     } else {
       if (s.state !== "SAVING") stopChase();
+      setRingColor(idleColor());
       switch (s.state) {
         case "IDLE":
           setLeds(() => 0.55);
@@ -164,6 +192,7 @@
         case "COUNTDOWN": {
           const total = Math.max(1, s.countdownTotal);
           const lit = Math.ceil((LED_COUNT * s.countdownRemaining) / total);
+          setRingColor(countdownColor(s.countdownRemaining, total));
           setLeds((i) => (i < lit ? 1 : 0));
           number = String(s.countdownRemaining);
           label = "Get ready";
@@ -171,13 +200,14 @@
           break;
         }
         case "CAPTURING":
+          setRingColor("#ffffff");
           setLeds(() => 1);
-          label = "Taking photo";
+          label = "Capturing";
           break;
         case "SAVING":
           startChase();
           label = "Saving";
-          hint = "Your photo will show up below.";
+          hint = "Check the gallery below.";
           break;
         case "ERROR":
           setLeds(() => 0.8);
@@ -196,7 +226,8 @@
     els.hint.textContent = hint;
 
     const state = app.online && s ? s.state : "OFFLINE";
-    els.capture.disabled = state !== "IDLE";
+    els.capture.disabled = state !== "IDLE" || app.capturePending;
+    els.burst.disabled = els.capture.disabled;
     els.cancel.disabled = state !== "COUNTDOWN";
 
     if (app.online && s && s.lightLevel >= 0) {
@@ -215,6 +246,7 @@
   function applyFeatures(f) {
     app.features = f || {};
     els.capture.hidden = !app.features.capture;
+    els.burst.hidden = !app.features.burst;
     els.cancel.hidden = !app.features.cancel;
     els.openSettings.hidden = !app.features.settings;
     els.viewerDelete.hidden = !app.features.delete;
@@ -405,7 +437,6 @@
   async function loadSettings() {
     try {
       app.settings = await api("/api/settings");
-      setRingColor(app.settings.ringColor);
       renderStatus();
     } catch (_) { /* hook not wired yet */ }
   }
@@ -414,25 +445,32 @@
     const f = els.form.elements;
     f.countdownSeconds.value = s.countdownSeconds;
     f.flashMode.value = s.flashMode;
+    f.ringMode.value = s.ringMode;
     f.ringColor.value = s.ringColor;
     f.ringBrightness.value = s.ringBrightness;
-    f.soundEnabled.checked = s.soundEnabled;
     f.gestureEnabled.checked = s.gestureEnabled;
-    updateOutputs();
+    updateForm();
   }
 
-  function updateOutputs() {
+  function formSettings() {
+    const f = els.form.elements;
+    return {
+      countdownSeconds: Number(f.countdownSeconds.value),
+      flashMode: f.flashMode.value,
+      ringMode: f.ringMode.value,
+      ringColor: f.ringColor.value,
+      ringBrightness: Number(f.ringBrightness.value),
+      gestureEnabled: f.gestureEnabled.checked,
+    };
+  }
+
+  function updateForm() {
     const f = els.form.elements;
     els.countdownOut.textContent = `${f.countdownSeconds.value} s`;
     els.brightnessOut.textContent = `${f.ringBrightness.value}%`;
-  }
-
-  // Preview colour and brightness on the on-screen ring while editing.
-  function previewRing() {
-    const f = els.form.elements;
-    setRingColor(f.ringColor.value);
-    app.previewBrightness = Number(f.ringBrightness.value);
-    renderStatus();
+    const solid = f.ringMode.value === "solid";
+    f.ringColor.disabled = !solid;
+    els.ringColorField.classList.toggle("is-disabled", !solid);
   }
 
   async function openSettings() {
@@ -453,13 +491,14 @@
   async function saveSettings(event) {
     event.preventDefault();
     const f = els.form.elements;
+    const s = formSettings();
     const body = new URLSearchParams({
-      countdownSeconds: f.countdownSeconds.value,
-      flashMode: f.flashMode.value,
+      countdownSeconds: String(s.countdownSeconds),
+      flashMode: s.flashMode,
+      ringMode: s.ringMode,
       ringColor: f.ringColor.value,
-      ringBrightness: f.ringBrightness.value,
-      soundEnabled: String(f.soundEnabled.checked),
-      gestureEnabled: String(f.gestureEnabled.checked),
+      ringBrightness: String(s.ringBrightness),
+      gestureEnabled: String(s.gestureEnabled),
     });
     try {
       app.settings = await api("/api/settings", { method: "POST", body });
@@ -484,15 +523,23 @@
 
   // --------------------------------------------------------------- Wiring --
 
-  els.capture.addEventListener("click", async () => {
+  async function requestCapture(path) {
+    if (app.capturePending) return;
+    app.capturePending = true;
     els.capture.disabled = true;
+    els.burst.disabled = true;
     try {
-      await api("/api/capture", { method: "POST" });
+      await api(path, { method: "POST" });
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      app.capturePending = false;
+      poll();
     }
-    poll();
-  });
+  }
+
+  els.capture.addEventListener("click", () => requestCapture("/api/capture"));
+  els.burst.addEventListener("click", () => requestCapture("/api/burst"));
 
   els.cancel.addEventListener("click", async () => {
     try {
@@ -525,16 +572,15 @@
 
   els.openSettings.addEventListener("click", openSettings);
   els.settingsClose.addEventListener("click", closeSettings);
-  els.settings.addEventListener("close", () => {
-    // Drop any unsaved preview.
-    app.previewBrightness = null;
-    if (app.settings) setRingColor(app.settings.ringColor);
+  els.form.addEventListener("submit", saveSettings);
+  els.form.addEventListener("input", () => {
+    updateForm();
+    app.preview = formSettings();   // show colour and brightness on the ring while editing
     renderStatus();
   });
-  els.form.addEventListener("submit", saveSettings);
-  els.form.addEventListener("input", (e) => {
-    updateOutputs();
-    if (e.target.name === "ringColor" || e.target.name === "ringBrightness") previewRing();
+  els.settings.addEventListener("close", () => {
+    app.preview = null;
+    renderStatus();
   });
 
   document.addEventListener("visibilitychange", () => {

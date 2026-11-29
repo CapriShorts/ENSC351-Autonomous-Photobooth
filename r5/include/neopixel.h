@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "booth_settings.h"
+
 #define NEOPIXEL_COUNT 24
 
 typedef struct {
@@ -26,6 +28,9 @@ void NeoPixel_setAll(uint8_t red,
 
 void NeoPixel_show(void);
 void NeoPixel_clear(void);
+
+// Countdown length, colours and brightness used by the next countdown
+void NeoPixel_configure(const BoothSettings *settings);
 
 // Countdown animation with optional flash
 void NeoPixel_startCountdown(bool enableFlash);

@@ -33,6 +33,15 @@
 
 static NeoPixel_Color pixels[NEOPIXEL_COUNT];
 
+static BoothSettings countdownSettings = {
+    .seconds = 3,
+    .trafficLight = true,
+    .red = 255,
+    .green = 255,
+    .blue = 255,
+    .level = COUNTDOWN_BRIGHTNESS
+};
+
 static void pinmux_init(void)
 {
     volatile uint32_t *padconf =
@@ -233,46 +242,41 @@ void NeoPixel_clear(void)
 }
 
 
+void NeoPixel_configure(const BoothSettings *settings)
+{
+    if (settings->seconds < COUNTDOWN_MIN_SECONDS
+        || settings->seconds > COUNTDOWN_MAX_SECONDS
+        || settings->level > COUNTDOWN_MAX_LEVEL) {
+        return;
+    }
+
+    countdownSettings = *settings;
+}
+
 void NeoPixel_startCountdown(bool enableFlash)
 {
-    // 3 seconds remaining: Green, all 24 LEDs
-    NeoPixel_setAll(0, COUNTDOWN_BRIGHTNESS, 0);
-    NeoPixel_show();
+    // Default 3 seconds: 24 green, 16 yellow, 8 red
+    for (uint8_t remaining = countdownSettings.seconds;
+         remaining > 0;
+         remaining--) {
 
-    if (!delay_ms_interruptible(1000)) {
-        goto cancelled;
-    }
+        uint8_t lit = BoothSettings_ledCount(&countdownSettings,
+                                             remaining,
+                                             NEOPIXEL_COUNT);
+        CountdownColor color = BoothSettings_color(&countdownSettings,
+                                                   remaining);
 
-    // 2 seconds remaining: Yellow, 16 LEDs
-    NeoPixel_setAll(0, 0, 0);
+        NeoPixel_setAll(0, 0, 0);
 
-    for (int i = 0; i < 16; i++) {
-        NeoPixel_setPixel(i,
-                         COUNTDOWN_BRIGHTNESS,
-                         COUNTDOWN_BRIGHTNESS,
-                         0);
-    }
+        for (uint8_t i = 0; i < lit; i++) {
+            NeoPixel_setPixel(i, color.red, color.green, color.blue);
+        }
 
-    NeoPixel_show();
+        NeoPixel_show();
 
-    if (!delay_ms_interruptible(1000)) {
-        goto cancelled;
-    }
-
-    // 1 second remaining: Red, 8 LEDs
-    NeoPixel_setAll(0, 0, 0);
-
-    for (int i = 0; i < 8; i++) {
-        NeoPixel_setPixel(i,
-                         COUNTDOWN_BRIGHTNESS,
-                         0,
-                         0);
-    }
-
-    NeoPixel_show();
-
-    if (!delay_ms_interruptible(1000)) {
-        goto cancelled;
+        if (!delay_ms_interruptible(1000)) {
+            goto cancelled;
+        }
     }
 
     // Optional white flash

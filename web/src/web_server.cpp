@@ -61,9 +61,9 @@ web::BoothSettings toCpp(const WebSettings &in)
     std::snprintf(color, sizeof(color), "#%02x%02x%02x", in.ringRed, in.ringGreen, in.ringBlue);
     out.countdownSeconds = in.countdownSeconds;
     out.flashMode = flashName(in.flashMode);
+    out.ringMode = in.ringMode == WEB_RING_SOLID ? "solid" : "traffic";
     out.ringColor = color;
     out.ringBrightness = in.ringBrightness;
-    out.soundEnabled = in.soundEnabled;
     out.gestureEnabled = in.gestureEnabled;
     return out;
 }
@@ -75,13 +75,13 @@ WebSettings toC(const web::BoothSettings &in)
     out.flashMode = in.flashMode == "on" ? WEB_FLASH_ON
                   : in.flashMode == "off" ? WEB_FLASH_OFF
                                           : WEB_FLASH_AUTO;
+    out.ringMode = in.ringMode == "solid" ? WEB_RING_SOLID : WEB_RING_TRAFFIC_LIGHT;
     if (in.ringColor.size() == 7) {
         out.ringRed = hexByte(in.ringColor, 1);
         out.ringGreen = hexByte(in.ringColor, 3);
         out.ringBlue = hexByte(in.ringColor, 5);
     }
     out.ringBrightness = in.ringBrightness;
-    out.soundEnabled = in.soundEnabled;
     out.gestureEnabled = in.gestureEnabled;
     return out;
 }
@@ -129,6 +129,9 @@ web::BoothHooks makeHooks()
     }
     if (s_hooks.requestCancel) {
         h.requestCancel = [] { s_hooks.requestCancel(); };
+    }
+    if (s_hooks.requestBurst) {
+        h.requestBurst = [] { return s_hooks.requestBurst(); };
     }
     return h;
 }

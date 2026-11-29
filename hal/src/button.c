@@ -1,53 +1,51 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "hal/button.h"
 
 #include <errno.h>
 #include <gpiod.h>
-#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <time.h>
 
-enum { EVENT_BATCH_SIZE = 16 };
-static const uint64_t DEBOUNCE_NS = 25000000;
+enum { START, STOP, BUTTON_COUNT, DEBOUNCE_MS = 25 };
+static const char *const line_names[] = { "GPIO4", "GPIO6" };
 
-static const struct {
-    const char *name;
-    int press;
-} button_lines[] = {
-    { "GPIO4", BUTTON_START },
-    { "GPIO6", BUTTON_STOP },
+struct ButtonState {
+    bool down;
+    bool sampled_down;
+    int64_t changed_at_ms;
 };
-
-enum { BUTTON_COUNT = sizeof(button_lines) / sizeof(button_lines[0]) };
 
 struct ButtonInput {
     struct gpiod_line *lines[BUTTON_COUNT];
-    struct pollfd inputs[BUTTON_COUNT];
-    uint64_t last_press_ns[BUTTON_COUNT];
+    struct ButtonState state[BUTTON_COUNT];
+    bool start_pending;
+    int64_t start_at_ms;
 };
 
 ButtonInput *button_open(void)
 {
     ButtonInput *buttons = calloc(1, sizeof(*buttons));
-    if (!buttons)
+    if (buttons == NULL)
         return NULL;
 
     for (size_t i = 0; i < BUTTON_COUNT; ++i) {
-        buttons->lines[i] = gpiod_line_find(button_lines[i].name);
-        if (!buttons->lines[i])
+        buttons->lines[i] = gpiod_line_find(line_names[i]);
+        if (buttons->lines[i] == NULL)
             goto fail;
 
-        if (gpiod_line_request_falling_edge_events_flags(buttons->lines[i],
-                "photobooth-buttons", GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_UP) < 0)
+        if (gpiod_line_request_input_flags(buttons->lines[i], "photobooth-buttons",
+                GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_UP) < 0)
             goto fail;
 
-        int event_fd = gpiod_line_event_get_fd(buttons->lines[i]);
-        if (event_fd < 0)
+        int value = gpiod_line_get_value(buttons->lines[i]);
+        if (value < 0)
             goto fail;
 
-        buttons->inputs[i] = (struct pollfd){ .fd = event_fd, .events = POLLIN };
+        buttons->state[i].down = value == 0;
+        buttons->state[i].sampled_down = value == 0;
     }
-
     return buttons;
 
 fail: {
@@ -58,56 +56,75 @@ fail: {
     }
 }
 
-int button_wait(ButtonInput *buttons, int timeout_ms)
+static bool update_state(struct ButtonState *state, bool down, int64_t now_ms)
 {
-    if (!buttons) {
-        errno = EINVAL;
+    if (down != state->sampled_down) {
+        state->sampled_down = down;
+        state->changed_at_ms = now_ms;
+    }
+
+    if (state->down != down && now_ms - state->changed_at_ms >= DEBOUNCE_MS) {
+        state->down = down;
+        return true;
+    }
+    return false;
+}
+
+int button_poll(ButtonInput *buttons, bool start_enabled)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
         return -1;
-    }
+    int64_t now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 
-    int ready = poll(buttons->inputs, BUTTON_COUNT, timeout_ms);
-    if (ready <= 0)
-        return ready;
-
-    int presses = 0;
+    bool changed[BUTTON_COUNT];
     for (size_t i = 0; i < BUTTON_COUNT; ++i) {
-        short events_ready = buttons->inputs[i].revents;
-        if (events_ready & (POLLERR | POLLHUP | POLLNVAL)) {
-            errno = EIO;
+        int value = gpiod_line_get_value(buttons->lines[i]);
+        if (value < 0)
             return -1;
-        }
-        if (!(events_ready & POLLIN))
-            continue;
-
-        struct gpiod_line_event events[EVENT_BATCH_SIZE];
-        int count = gpiod_line_event_read_fd_multiple(
-            buttons->inputs[i].fd, events, EVENT_BATCH_SIZE);
-        if (count < 0)
-            return -1;
-
-        for (int event_index = 0; event_index < count; ++event_index) {
-            const struct timespec *ts = &events[event_index].ts;
-            uint64_t now_ns = (uint64_t)ts->tv_sec * UINT64_C(1000000000)
-                            + (uint64_t)ts->tv_nsec;
-            uint64_t previous_ns = buttons->last_press_ns[i];
-            if (previous_ns && now_ns - previous_ns < DEBOUNCE_NS)
-                continue;
-
-            buttons->last_press_ns[i] = now_ns;
-            presses |= button_lines[i].press;
-        }
+        changed[i] = update_state(&buttons->state[i], value == 0, now_ms);
     }
 
-    return presses;
+    // Stop cancels an in-progress hold as well as taking priority over Start.
+    if (buttons->state[STOP].down) {
+        buttons->start_pending = false;
+        return changed[STOP] ? BUTTON_STOP : 0;
+    }
+
+    if (!start_enabled) {
+        buttons->start_pending = false;
+        return 0;
+    }
+
+    const struct ButtonState *start = &buttons->state[START];
+    if (changed[START] && start->down) {
+        buttons->start_pending = true;
+        buttons->start_at_ms = start->changed_at_ms;
+    }
+
+    if (!buttons->start_pending)
+        return 0;
+
+    if (changed[START] && !start->down) {
+        buttons->start_pending = false;
+        int64_t held_ms = start->changed_at_ms - buttons->start_at_ms;
+        return held_ms >= BUTTON_HOLD_MS ? BUTTON_BURST : BUTTON_START;
+    }
+
+    if (start->sampled_down && now_ms - buttons->start_at_ms >= BUTTON_HOLD_MS) {
+        buttons->start_pending = false;
+        return BUTTON_BURST;
+    }
+    return 0;
 }
 
 void button_close(ButtonInput *buttons)
 {
-    if (!buttons)
+    if (buttons == NULL)
         return;
 
     for (size_t i = 0; i < BUTTON_COUNT; ++i) {
-        if (buttons->lines[i])
+        if (buttons->lines[i] != NULL)
             gpiod_line_close_chip(buttons->lines[i]);
     }
     free(buttons);

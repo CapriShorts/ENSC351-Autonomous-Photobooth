@@ -39,6 +39,7 @@
 
       <div class="controls">
         <button type="button" class="btn btn-go" id="capture" hidden>Take photo</button>
+        <button type="button" class="btn btn-go" id="burst" hidden>Take burst</button>
         <button type="button" class="btn btn-stop" id="cancel" hidden>Cancel</button>
       </div>
 
@@ -105,7 +106,15 @@
         <p class="help">Auto uses the light sensor and only flashes in a dark room.</p>
       </fieldset>
 
-      <div class="field field-inline">
+      <fieldset class="field">
+        <legend>Ring light colours</legend>
+        <div class="segmented segmented-2">
+          <input type="radio" name="ringMode" id="ring-traffic" value="traffic"><label for="ring-traffic">Green, yellow, red</label>
+          <input type="radio" name="ringMode" id="ring-solid" value="solid"><label for="ring-solid">One colour</label>
+        </div>
+      </fieldset>
+
+      <div class="field field-inline" id="ring-color-field">
         <label for="ringColor">Ring light colour</label>
         <input type="color" id="ringColor" name="ringColor">
       </div>
@@ -113,18 +122,14 @@
       <div class="field">
         <label for="ringBrightness">Ring light brightness</label>
         <div class="range-row">
-          <input type="range" id="ringBrightness" name="ringBrightness" min="0" max="100" step="5">
+          <input type="range" id="ringBrightness" name="ringBrightness" min="0" max="100" step="1">
           <output for="ringBrightness" id="brightness-out"></output>
         </div>
+        <p class="help">100% is as bright as the flash.</p>
       </div>
 
       <div class="field field-inline">
-        <label for="soundEnabled">Countdown beeps</label>
-        <input type="checkbox" class="switch" id="soundEnabled" name="soundEnabled">
-      </div>
-
-      <div class="field field-inline">
-        <label for="gestureEnabled">Start with a hand gesture</label>
+        <label for="gestureEnabled">Wave inside the yellow box to start</label>
         <input type="checkbox" class="switch" id="gestureEnabled" name="gestureEnabled">
       </div>
 
