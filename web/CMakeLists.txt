@@ -5,7 +5,7 @@ add_library(web STATIC
     src/web_server.cpp
     src/WebServer.cpp
 )
-target_include_directories(web PUBLIC include)
+target_include_directories(web PUBLIC include "${PROJECT_SOURCE_DIR}/include")
 target_include_directories(web SYSTEM PRIVATE third_party)
 target_compile_features(web PRIVATE cxx_std_17)
 

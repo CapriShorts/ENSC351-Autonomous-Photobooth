@@ -1,19 +1,21 @@
 AEPB full update
 
 This bundle contains the complete source, with GPIO settings, the website,
-wave-to-start, and the physical Start and Stop buttons integrated.
+wave-to-start, encoder burst controls, and the FFmpeg still capture path.
 The R5 firmware is the same resource-table-enabled ELF that booted on the
 BeagleY-AI. The Linux application needs to be built from this source.
 
 Wiring
   Start: physical header pin 7 (GPIO4) to GND through the button.
   Stop:  physical header pin 31 (GPIO6) to GND through the button.
+  Mechanical encoder: A/CLK to pin 11 (GPIO17), B/DT to pin 12 (GPIO18),
+  and common to GND (for example pin 14). Connect the push switch SW to
+  pin 15 (GPIO22), with its other contact to GND.
   The application enables pull-ups. The GPIO24 link to the R5 uses gpiochip1
   on the tested board image.
 
 Build and copy (Ubuntu WSL)
-  Clone the repository in your WSL home and switch to the
-  photobooth-motion-update branch. From the repository root, run:
+  From the checkout containing the encoder controls, run:
 
     bash build_for_board.sh
 
@@ -34,7 +36,12 @@ Start on the BeagleY-AI
       sudo mount --bind "$HOME/booth-full-update" /mnt/photobooth-full-update
     sudo chvt 1
     sudo env PHOTOBOOTH_MOUNT=/mnt/photobooth-full-update \
+      PHOTOBOOTH_CAMERA=/dev/v4l/by-id/usb-046d_C270_HD_WEBCAM_46AE0F60-video-index0 \
       bash ~/booth-full-update/start_photobooth.sh
+
+  The camera path above matches one Logitech C270. On another board, use
+  ls -l /dev/v4l/by-id/ and enter your camera's video-index0 path. Without
+  PHOTOBOOTH_CAMERA the app uses /dev/video3.
 
   Recreate the bind mount after reboot. The preview expects a 1024 x 600
   framebuffer. FFmpeg needs the drawtext filter for the burst caption.
@@ -42,14 +49,27 @@ Start on the BeagleY-AI
 
 Controls and checks
   Tap and release Start: one-photo countdown.
-  Hold Start for two seconds: ten-photo countdown and HDMI burst caption.
-  Release after a hold: no extra capture.
+  Press the encoder push switch: burst countdown and HDMI burst caption.
+  Burst size starts at 10. Turn the encoder clockwise to add one photo per
+  detent, or counterclockwise to subtract one. The range is 1 to 20.
+  In Booth settings, move Photos per burst and click Save settings.
+  Confirm that the Take burst button shows the same count after either change.
+  Each encoder press requests one burst.
   Press Stop during either countdown: cancel it.
-  B + Enter: ten-photo countdown. P + Enter: immediate test photo.
+  B + Enter: burst countdown. P + Enter: immediate test photo.
   Website: http://192.168.7.2:8080
-  Take photo starts a one-photo countdown. Take burst starts a ten-photo
-  countdown and shows the burst caption on HDMI. Check for ten new photos
-  in the gallery. Use Cancel during the countdown to stop a burst.
+  Take photo starts a one-photo countdown. Take burst starts a countdown
+  for the selected size and shows the burst caption on HDMI. Check the number
+  of new photos in the gallery. Use Cancel during the countdown to stop a burst.
+  To check the controls with the camera disconnected, watch the count in the
+  browser while turning the encoder or changing and saving the slider.
+
+  First take three direct photos with P + Enter, then take three countdown
+  photos. Check the gallery for visible image detail in each new photo.
+  Try a burst at 20 and check both the saved count and the new thumbnails.
+  In low light, check flash coverage in a single photo and in the first
+  and last burst frames. The camera discards two seconds of input before
+  saving, and actual capture timing depends on the board and camera.
 
   Check saved photos in /var/lib/photobooth/photos. Check that the HDMI
   preview returns after capture and that the caption clears on cancellation

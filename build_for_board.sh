@@ -28,7 +28,7 @@ if [ ! -f "$ROOT/.ready" ]; then
     sudo chroot "$ROOT" dpkg --add-architecture arm64
     sudo chroot "$ROOT" apt-get update
     sudo chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cmake make gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libgpiod-dev:arm64 libv4l-dev:arm64
+        cmake make gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libgpiod-dev:arm64
     sudo umount "$ROOT/proc"
     sudo touch "$ROOT/.ready"
 fi

@@ -16,7 +16,6 @@
 #include "web/web_server.h"
 
 #define MAX_SAMPLES 32
-#define BURST_COUNT 10
 #define PATH_LEN 512
 
 static volatile sig_atomic_t running = 1;
@@ -25,6 +24,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static WebStatus status = { .state = WEB_STATE_IDLE, .lightLevel = -1 };
 static WebSettings settings = {
     .countdownSeconds = 3,
+    .burstCount = BOOTH_BURST_DEFAULT_COUNT,
     .flashMode = WEB_FLASH_AUTO,
     .ringMode = WEB_RING_TRAFFIC_LIGHT,
     .ringRed = 255, .ringGreen = 255, .ringBlue = 255,
@@ -77,24 +77,27 @@ static void hook_getSettings(WebSettings *out)
     pthread_mutex_unlock(&lock);
 }
 
-static bool hook_applySettings(const WebSettings *in, char *error, int errorSize)
+static bool hook_applySettings(const WebSettings *in, bool updateBurstCount,
+                               char *error, int errorSize)
 {
     (void)error;
     (void)errorSize;
     pthread_mutex_lock(&lock);
+    int burstCount = updateBurstCount ? in->burstCount : settings.burstCount;
     settings = *in;
+    settings.burstCount = burstCount;
     pthread_mutex_unlock(&lock);
     printf("[booth] Settings: countdown=%ds ring=#%02x%02x%02x @%d%%\n",
            in->countdownSeconds, in->ringRed, in->ringGreen, in->ringBlue, in->ringBrightness);
     return true;
 }
 
-static bool queue_capture(int count)
+static bool queue_capture(bool burst)
 {
     bool accepted = false;
     pthread_mutex_lock(&lock);
     if (status.state == WEB_STATE_IDLE && !captureRequested) {
-        captureRequested = count;
+        captureRequested = burst ? settings.burstCount : 1;
         accepted = true;
     }
     pthread_mutex_unlock(&lock);
@@ -103,12 +106,12 @@ static bool queue_capture(int count)
 
 static bool hook_requestCapture(void)
 {
-    return queue_capture(1);
+    return queue_capture(false);
 }
 
 static bool hook_requestBurst(void)
 {
-    return queue_capture(BURST_COUNT);
+    return queue_capture(true);
 }
 
 static void hook_requestCancel(void)

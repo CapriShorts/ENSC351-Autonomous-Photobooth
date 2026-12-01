@@ -69,7 +69,7 @@ Do not commit generated build directories, ELF binaries or captured photos unles
 
 - BeagleY-AI running the course Debian image (existing setup uses Debian Bookworm).
 - Debian 12 host VM with course cross-compilation tools and USB networking.
-- Logitech C270 USB webcam; current device `/dev/video3`.
+- Logitech C270 USB webcam. Set `PHOTOBOOTH_CAMERA` to its `/dev/v4l/by-id/...-video-index0` path for live preview and still capture. The default is `/dev/video3`.
 - HDMI display configured for 1024 x 600, framebuffer `/dev/fb0`.
 - MCP3208 ADC on SPI0 (`/dev/spidev0.0`), channel 0, 3.3 V reference, photoresistor divider.
 - 24-pixel WS2812 NeoPixel ring, 74HCT244 level shifting, common ground.
@@ -88,7 +88,7 @@ sudo apt install git cmake ninja-build build-essential gcc-aarch64-linux-gnu \
   device-tree-compiler gperf wget xz-utils file nfs-kernel-server
 ```
 
-Use the course-provided cross-compilation sysroot/toolchain where available. Installing the compiler alone does not supply ARM64 libgpiod and libv4l2 development libraries. The existing application uses the libgpiod v1 API, so a v2-only development environment is not a drop-in replacement.
+Use the course-provided cross-compilation sysroot/toolchain where available. Installing the compiler alone does not supply the ARM64 libgpiod development library. The existing application uses the libgpiod v1 API, so a v2-only development environment is not a drop-in replacement.
 
 ### 4.2 Clone or update (HOST)
 
@@ -192,7 +192,7 @@ cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=/path/to/arm64-toolchain.cmake
 cmake --build build-arm64 -j$(nproc)
 ```
 
-If the course project sets the compiler itself, follow that configuration instead. Do not reuse another person's CMakeCache.txt: it contains absolute paths. Ensure ARM64 libgpiod (v1), libv4l2 and pthread dependencies resolve against the target-compatible sysroot. Do not link host x86 libraries into the target executable.
+If the course project sets the compiler itself, follow that configuration instead. Do not reuse another person's CMakeCache.txt: it contains absolute paths. Ensure ARM64 libgpiod (v1) and pthread dependencies resolve against the target-compatible sysroot. Do not link host x86 libraries into the target executable.
 
 If automatic deployment is not configured, locate the built executable and copy it:
 
@@ -206,7 +206,7 @@ cp /path/to/built/hello_world ~/ensc351/public/myApps/hello_world
 ### 6.3 Target runtime dependencies (TARGET)
 
 ```bash
-sudo apt install ffmpeg v4l-utils libv4l-0 libgpiod2
+sudo apt install ffmpeg v4l-utils libgpiod2
 ls -l /dev/video* /dev/fb0 /dev/spidev* /dev/gpiochip*
 v4l2-ctl --list-devices
 ldd /mnt/remote/myApps/hello_world
@@ -367,13 +367,16 @@ The MCU R5F was `remoteproc2` on the existing board; numbering can change. Ident
 
 | Input | Action |
 |---|---|
-| Enter | Three-second countdown, one photo |
-| B then Enter | Three-second countdown, ten photos |
-| C then Enter | Cancel active countdown |
+| Start button (GPIO4) | Release to start a one-photo countdown |
+| Stop button (GPIO6) | Cancel the active countdown |
+| Encoder A/B (GPIO17/GPIO18) | Clockwise adds one photo per detent; counterclockwise subtracts one |
+| Encoder push switch (GPIO22) | Start a burst countdown |
+| B then Enter | Start a burst countdown |
+| Website | Start or cancel capture, adjust booth settings and set Photos per burst |
 | P then Enter | Immediate single test capture, no new R5 countdown |
 | Ctrl+C | Stop application and preview, release hardware, clear display |
 
-Cancellation is supported during countdown, not while the blocking capture operation is saving frames. The keyboard interface currently expects an interactive terminal. A headless service or website must not assume stdin is always available.
+Countdown cancellation is available from the Stop button and website. During capture the booth saves frames and then restores the live preview. The website and hardware controls also work when the booth runs without a terminal.
 
 ## 10. Timing and interface contract
 
@@ -383,12 +386,12 @@ Cancellation is supported during countdown, not while the blocking capture opera
 | Cancel pulse | 50 ms |
 | Countdown without flash pulse | 200 ms |
 | Countdown with flash pulse | 800 ms |
-| Countdown duration | 3000 ms after command pulse |
+| Countdown duration | 3 seconds by default; configurable in Booth settings |
 | Flash duration | 2500 ms latest tested setting |
 | R5 busy margin | 100 ms |
 | Linux keyboard poll | 20 ms |
-| Burst count | 10 |
-| Camera warmup | 20 frames, final warmup frame saved |
+| Burst count | 1–20 photos, initially 10 |
+| Camera warmup | Discard the first two seconds of input |
 
 The R5 interprets pulse widths, then starts the countdown after the pulse ends. The ring displays green, yellow and red countdown stages, followed by white flash when requested. Linux uses monotonic time to schedule capture and prevent overlapping sequences. There is no R5 completion acknowledgement in the current design. The guard is time-based, not a hardware handshake.
 
@@ -402,7 +405,7 @@ When changing this constant, rebuild and deploy both applications. No R5 change 
 
 ## 11. Camera capture and photo storage
 
-The grabber uses V4L2 with memory-mapped buffers, RGB24, 1280 x 720 requested resolution and 20 warmup frames. Single mode saves the final warmup frame; burst mode saves that frame and nine subsequent frames (29 total frames retrieved). Each image is written as binary PPM with a unique realtime timestamp filename. The actual negotiated resolution is logged.
+The booth pauses live preview, opens the same camera with FFmpeg's V4L2 input and discards the first two seconds of video. Single mode saves one frame. Burst mode saves the selected number of consecutive frames from the same stream. FFmpeg writes each RGB PPM to a temporary file and publishes it under its final name when complete. The booth reports the number of saved frames and then restores live preview.
 
 ```c
 #include "grabber.h"
@@ -411,12 +414,12 @@ Grabber_captureBurst(10);   // asynchronous burst
 Grabber_cleanup();          // wait for capture to finish
 ```
 
-`Grabber_isCapturing()` reports whether capture is active. Completion does not guarantee success; inspect the saved-photo count and logs. Do not call the grabber while FFmpeg owns the camera. Do not call cleanup from the capture thread itself.
+`Grabber_isCapturing()` reports whether capture is active. Completion does not guarantee success; inspect the saved-photo count and logs. Pause live preview before calling the grabber so its FFmpeg process can open the camera. Do not call cleanup from the capture thread itself.
 
 Photos are stored on the target, not NFS:
 
 ```text
-/var/lib/photobooth/photos/photo_<seconds>_<nanoseconds>.ppm
+/var/lib/photobooth/photos/photo_<seconds>_<nanoseconds>_<frame>.ppm
 ```
 
 Each 1280 x 720 RGB image is approximately 2.64 MiB; ten photos require approximately 26.37 MiB. Monitor free space. The target clock was previously incorrect, so filenames may have incorrect wall-clock dates. Use modification time for local testing and configure time synchronization if accurate timestamps are required.
@@ -523,7 +526,7 @@ Run through `sudo start_photobooth`, check `/dev/spidev0.0`, ADC wiring, common 
 
 ### Flash ends before last burst frame
 
-Check `[TIMING]` and inspect first/last photos. Capture latency depends on camera startup, exposure, frame rate and storage. If increasing flash duration, verify power/thermal limits and update both Linux and R5 constants. Rebuild both. Do not reduce the warmup frame count without checking exposure quality.
+Check `[TIMING]` and inspect first/last photos. Capture latency depends on camera startup, exposure, frame rate and storage. If increasing flash duration, verify power/thermal limits and update both Linux and R5 constants. Rebuild both. Check exposure quality and flash coverage on the board if the capture timing changes.
 
 ### Compiler reports expected declaration or statement at end of input
 

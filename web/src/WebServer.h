@@ -12,6 +12,8 @@
 #include <string>
 #include <thread>
 
+#include "web/web_server.h"
+
 namespace httplib {
 class Server;
 }
@@ -21,6 +23,7 @@ namespace web {
 // Settings that can be changed from the website.
 struct BoothSettings {
     int countdownSeconds = 3;          // 1..10
+    int burstCount = BOOTH_BURST_DEFAULT_COUNT;
     std::string flashMode = "auto";    // "auto" (use light sensor) | "on" | "off"
     std::string ringMode = "traffic";  // "traffic" (green, yellow, red) | "solid"
     std::string ringColor = "#ffffff"; // solid ring colour, "#rrggbb"
@@ -46,7 +49,7 @@ struct BoothHooks {
     std::function<BoothSettings()> getSettings;
 
     // Returns false and sets error to reject the settings.
-    std::function<bool(const BoothSettings &, std::string &error)> applySettings;
+    std::function<bool(const BoothSettings &, bool updateBurstCount, std::string &error)> applySettings;
 
     // Same as the capture button. Returns false if busy.
     std::function<bool()> requestCapture;

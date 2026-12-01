@@ -3,6 +3,11 @@
 
 #include <stdbool.h>
 
+#define GRABBER_PHOTO_DIR "/var/lib/photobooth/photos"
+
+// Resolve the camera input for still capture and live preview.
+char *Grabber_cameraDevice(void);
+
 // Start an asynchronous single photo capture
 void Grabber_capture(void);
 
