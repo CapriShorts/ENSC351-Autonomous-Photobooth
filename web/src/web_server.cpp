@@ -60,6 +60,7 @@ web::BoothSettings toCpp(const WebSettings &in)
     char color[8];
     std::snprintf(color, sizeof(color), "#%02x%02x%02x", in.ringRed, in.ringGreen, in.ringBlue);
     out.countdownSeconds = in.countdownSeconds;
+    out.burstCount = in.burstCount;
     out.flashMode = flashName(in.flashMode);
     out.ringMode = in.ringMode == WEB_RING_SOLID ? "solid" : "traffic";
     out.ringColor = color;
@@ -72,6 +73,7 @@ WebSettings toC(const web::BoothSettings &in)
 {
     WebSettings out{};
     out.countdownSeconds = in.countdownSeconds;
+    out.burstCount = in.burstCount;
     out.flashMode = in.flashMode == "on" ? WEB_FLASH_ON
                   : in.flashMode == "off" ? WEB_FLASH_OFF
                                           : WEB_FLASH_AUTO;
@@ -113,10 +115,10 @@ web::BoothHooks makeHooks()
         };
     }
     if (s_hooks.applySettings) {
-        h.applySettings = [](const web::BoothSettings &s, std::string &error) {
+        h.applySettings = [](const web::BoothSettings &s, bool updateBurstCount, std::string &error) {
             const WebSettings c = toC(s);
             char buf[128] = "";
-            const bool ok = s_hooks.applySettings(&c, buf, static_cast<int>(sizeof(buf)));
+            const bool ok = s_hooks.applySettings(&c, updateBurstCount, buf, static_cast<int>(sizeof(buf)));
             buf[sizeof(buf) - 1] = '\0';
             if (!ok) {
                 error = buf;

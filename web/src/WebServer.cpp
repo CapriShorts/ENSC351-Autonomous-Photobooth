@@ -227,6 +227,7 @@ std::string settingsJson(const BoothSettings &s)
 {
     std::ostringstream o;
     o << "{\"countdownSeconds\":" << s.countdownSeconds
+      << ",\"burstCount\":" << s.burstCount
       << ",\"flashMode\":" << q(s.flashMode)
       << ",\"ringMode\":" << q(s.ringMode)
       << ",\"ringColor\":" << q(s.ringColor)
@@ -247,6 +248,15 @@ bool mergeSettings(const httplib::Request &req, BoothSettings &s, std::string &e
             return false;
         }
         s.countdownSeconds = n;
+    }
+    if (req.has_param("burstCount")) {
+        if (!parseInt(req.get_param_value("burstCount"), n)
+            || n < BOOTH_BURST_MIN_COUNT || n > BOOTH_BURST_MAX_COUNT) {
+            error = "Burst size must be a whole number from " + std::to_string(BOOTH_BURST_MIN_COUNT)
+                  + " to " + std::to_string(BOOTH_BURST_MAX_COUNT) + " photos.";
+            return false;
+        }
+        s.burstCount = n;
     }
     if (req.has_param("flashMode")) {
         const std::string mode = toLower(req.get_param_value("flashMode"));
@@ -527,6 +537,8 @@ void WebServer::registerRoutes()
         o << "{\"state\":" << q(st.state)
           << ",\"countdownRemaining\":" << st.countdownRemaining
           << ",\"countdownTotal\":" << st.countdownTotal
+          << ",\"burstCount\":" << (hooks_.getSettings ? hooks_.getSettings().burstCount
+                                                        : BOOTH_BURST_DEFAULT_COUNT)
           << ",\"lightLevel\":" << st.lightLevel
           << ",\"flashWillFire\":" << b(st.flashWillFire)
           << ",\"message\":" << q(st.message)
@@ -565,7 +577,7 @@ void WebServer::registerRoutes()
             sendError(res, 400, error);
             return;
         }
-        if (!hooks_.applySettings(updated, error)) {
+        if (!hooks_.applySettings(updated, req.has_param("burstCount"), error)) {
             sendError(res, 409, error.empty() ? "The booth rejected those settings." : error);
             return;
         }

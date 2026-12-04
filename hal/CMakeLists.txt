@@ -7,6 +7,7 @@ file(GLOB MY_SOURCES "src/*.c")
 
 add_library(hal STATIC
     src/button.c
+    src/encoder.c
     src/adc.c
     src/light_sensor.c
 )

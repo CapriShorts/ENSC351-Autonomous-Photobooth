@@ -11,16 +11,15 @@ enum ButtonPress {
     BUTTON_BURST = 1 << 2,
 };
 
-enum { BUTTON_HOLD_MS = 2000 };
-
-/* Open Start (GPIO4) and Stop (GPIO6). Returns null on error with errno set. */
+/* Open Start (GPIO4), Stop (GPIO6), and the optional encoder push
+ * switch (GPIO22). Returns null if Start or Stop cannot be opened. */
 ButtonInput *button_open(void);
 
-/* Poll both inputs without blocking. Returns one action, 0 for no action,
+/* Poll the switches without blocking. Returns one action, 0 for no action,
  * or -1 on error. Pass false for start_enabled while the booth is busy. */
 int button_poll(ButtonInput *buttons, bool start_enabled);
 
-/* Release both GPIO lines. Accepts null. */
+/* Release the GPIO lines. Accepts null. */
 void button_close(ButtonInput *buttons);
 
 #endif

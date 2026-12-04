@@ -17,6 +17,7 @@
 #include <fcntl.h>
 
 #include "hal/button.h"
+#include "hal/encoder.h"
 #include "hal/light_sensor.h"
 #include "grabber.h"
 #include "web/web_server.h"
@@ -33,14 +34,12 @@
 #define NO_FLASH_PULSE_MS 200
 #define FLASH_PULSE_MS 800
 
-#define BURST_COUNT 10
 #define COUNTDOWN_MS 3000
 #define FLASH_DURATION_MS 2500
 #define R5_MARGIN_MS 100
 #define POLL_INTERVAL_MS 20
 #define LIGHT_READ_MS 500
 
-#define PHOTO_DIR "/var/lib/photobooth/photos"
 #define WEB_PORT 8080
 
 // Settings message to the R5 (format in r5/include/booth_settings.h)
@@ -77,6 +76,7 @@ static WebStatus boothStatus = {
 };
 static WebSettings boothSettings = {
     .countdownSeconds = COUNTDOWN_MS / 1000,
+    .burstCount = BOOTH_BURST_DEFAULT_COUNT,
     .flashMode = WEB_FLASH_AUTO,
     .ringMode = WEB_RING_TRAFFIC_LIGHT,
     .ringRed = 255,
@@ -201,6 +201,7 @@ static void start_preview(void)
         }
     }
 
+    const char *camera = Grabber_cameraDevice();
     previewPid = fork();
 
     if (previewPid < 0) {
@@ -226,7 +227,7 @@ static void start_preview(void)
                "-loglevel", "warning",
                "-nostdin",
                "-f", "video4linux2",
-               "-i", "/dev/video3",
+               "-i", camera,
                "-filter_complex_threads", "1",
                "-filter_complex", gestureFilter,
                "-map", "[screen]",
@@ -256,7 +257,7 @@ static void start_preview(void)
                "-loglevel", "warning",
                "-nostdin",
                "-f", "video4linux2",
-               "-i", "/dev/video3",
+               "-i", camera,
                "-vf", previewFilter,
                "-enc_time_base", "1:30",
                "-fps_mode", "passthrough",
@@ -424,7 +425,7 @@ static bool ring_settings_differ(const WebSettings *a, const WebSettings *b)
 
 // New settings are sent to the R5 the next time it's idle
 static bool web_apply_settings(const WebSettings *settings,
-                               char *error, int errorSize)
+                               bool updateBurstCount, char *error, int errorSize)
 {
     if (settings->countdownSeconds < (int)COUNTDOWN_MIN_SECONDS
         || settings->countdownSeconds > (int)COUNTDOWN_MAX_SECONDS
@@ -439,6 +440,15 @@ static bool web_apply_settings(const WebSettings *settings,
         return false;
     }
 
+    if (updateBurstCount && (settings->burstCount < BOOTH_BURST_MIN_COUNT
+                            || settings->burstCount > BOOTH_BURST_MAX_COUNT)) {
+        if (errorSize > 0) {
+            snprintf(error, (size_t)errorSize, "Burst size must be %d to %d photos.",
+                     BOOTH_BURST_MIN_COUNT, BOOTH_BURST_MAX_COUNT);
+        }
+        return false;
+    }
+
     pthread_mutex_lock(&boothLock);
 
     if (ring_settings_differ(settings, &boothSettings)) {
@@ -449,10 +459,35 @@ static bool web_apply_settings(const WebSettings *settings,
         previewRestartPending = true;
     }
 
+    int burstCount = updateBurstCount ? settings->burstCount : boothSettings.burstCount;
     boothSettings = *settings;
+    boothSettings.burstCount = burstCount;
 
     pthread_mutex_unlock(&boothLock);
 
+    return true;
+}
+
+static bool update_burst_from_encoder(EncoderInput *encoder)
+{
+    int steps[ENCODER_EVENT_BATCH];
+    int count = encoder_poll(encoder, steps);
+    if (count <= 0)
+        return count == 0;
+
+    pthread_mutex_lock(&boothLock);
+    int previous = boothSettings.burstCount;
+    int burstCount = previous;
+    for (int i = 0; i < count; ++i) {
+        int next = burstCount + steps[i];
+        if (next >= BOOTH_BURST_MIN_COUNT && next <= BOOTH_BURST_MAX_COUNT)
+            burstCount = next;
+    }
+    boothSettings.burstCount = burstCount;
+    pthread_mutex_unlock(&boothLock);
+
+    if (burstCount != previous)
+        printf("[ENCODER] Burst size: %d photo(s).\n", burstCount);
     return true;
 }
 
@@ -712,12 +747,13 @@ static int start_countdown(struct gpiod_line *trigger,
         pthread_mutex_unlock(&boothLock);
         return 0;
     }
+    bool burstRequested = request == CAPTURE_BURST;
+    int count = burstRequested ? boothSettings.burstCount : 1;
     boothStatus.state = WEB_STATE_COUNTDOWN;
     boothStatus.countdownTotal = boothSettings.countdownSeconds;
     boothStatus.countdownRemaining = boothStatus.countdownTotal;
     pthread_mutex_unlock(&boothLock);
 
-    bool burstRequested = request == CAPTURE_BURST;
     if (pending != CAPTURE_NONE) {
         printf("[WEB] %s requested from the website.\n", burstRequested ? "Burst" : "Photo");
     }
@@ -764,9 +800,11 @@ static int start_countdown(struct gpiod_line *trigger,
     countdownStart = get_time_ms();
     countdownLengthMs = (int64_t)r5Settings.countdownSeconds * 1000;
     countdownActive = true;
-    captureCount = burstRequested ? BURST_COUNT : 1;
+    captureCount = count;
     if (burstRequested) {
-        set_preview_caption(STRINGIFY(BURST_COUNT) "-photo burst");
+        char caption[32];
+        snprintf(caption, sizeof(caption), "%d-photo burst", count);
+        set_preview_caption(caption);
     }
     printf("[CAPTURE] Countdown for %d photo(s).\n", captureCount);
 
@@ -882,12 +920,17 @@ int main(void)
         perror("[BUTTONS] Failed to open Start (GPIO4) and Stop (GPIO6)");
     }
 
+    EncoderInput *encoder = encoder_open();
+    if (encoder == NULL) {
+        perror("[ENCODER] Failed to open GPIO17 and GPIO18");
+    }
+
     // Start the website
     char wwwDir[512];
     get_www_dir(wwwDir, sizeof(wwwDir));
 
     WebConfig webConfig = {
-        .photoDir = PHOTO_DIR,
+        .photoDir = GRABBER_PHOTO_DIR,
         .wwwDir = wwwDir,
         .port = WEB_PORT,
         .allowDelete = true
@@ -925,11 +968,13 @@ int main(void)
 
     printf("\nPhoto Booth Controls:\n");
     if (buttons != NULL) {
-        printf("Start button: Tap for one photo, hold %d seconds for %d photos\n",
-               BUTTON_HOLD_MS / 1000, BURST_COUNT);
+        printf("Start button: Tap and release for one photo\n");
+        printf("Encoder push switch: Press for a burst\n");
         printf("Stop button: Cancel active countdown\n");
     }
-    printf("B + Enter: Burst countdown (%d photos)\n", BURST_COUNT);
+    printf("B + Enter: Burst countdown\n");
+    printf("Burst size: %d photo(s) initially. Change it with the encoder or website.\n",
+           BOOTH_BURST_DEFAULT_COUNT);
     printf("P + Enter: Capture test photo\n");
     printf("Ctrl+C: Exit\n");
 
@@ -955,6 +1000,12 @@ int main(void)
 
         if (!running) {
             break;
+        }
+
+        if (encoder != NULL && !update_burst_from_encoder(encoder)) {
+            perror("[ENCODER] Failed to read encoder");
+            encoder_close(encoder);
+            encoder = NULL;
         }
 
         if (buttons != NULL) {
@@ -1129,6 +1180,7 @@ int main(void)
     send_pulse(trigger, CANCEL_PULSE_MS);
 
     // Release GPIO resources
+    encoder_close(encoder);
     button_close(buttons);
     gpiod_line_set_value(trigger, 0);
     gpiod_line_release(trigger);

@@ -30,7 +30,8 @@
     viewerClose: $("viewer-close"),
     settings: $("settings"), form: $("settings-form"), settingsError: $("settings-error"),
     settingsClose: $("settings-close"), uptime: $("uptime"),
-    countdownOut: $("countdown-out"), brightnessOut: $("brightness-out"),
+    countdownOut: $("countdown-out"), burstCountOut: $("burst-count-out"),
+    brightnessOut: $("brightness-out"),
     ringColorField: $("ring-color-field"),
     toast: $("toast"),
   };
@@ -48,6 +49,7 @@
     chaseTimer: 0,
     loadingPhotos: false,
     capturePending: false,
+    burstCountEdited: false,
     preview: null,            // settings being edited, shown on the ring live
   };
 
@@ -228,6 +230,13 @@
     const state = app.online && s ? s.state : "OFFLINE";
     els.capture.disabled = state !== "IDLE" || app.capturePending;
     els.burst.disabled = els.capture.disabled;
+    if (app.online && Number.isInteger(s.burstCount)) {
+      els.burst.textContent = "Take burst (" + s.burstCount + ")";
+      if (els.settings.open && !app.burstCountEdited) {
+        els.form.elements.burstCount.value = s.burstCount;
+        els.burstCountOut.textContent = s.burstCount;
+      }
+    }
     els.cancel.disabled = state !== "COUNTDOWN";
 
     if (app.online && s && s.lightLevel >= 0) {
@@ -444,6 +453,7 @@
   function fillForm(s) {
     const f = els.form.elements;
     f.countdownSeconds.value = s.countdownSeconds;
+    f.burstCount.value = s.burstCount;
     f.flashMode.value = s.flashMode;
     f.ringMode.value = s.ringMode;
     f.ringColor.value = s.ringColor;
@@ -456,6 +466,7 @@
     const f = els.form.elements;
     return {
       countdownSeconds: Number(f.countdownSeconds.value),
+      burstCount: Number(f.burstCount.value),
       flashMode: f.flashMode.value,
       ringMode: f.ringMode.value,
       ringColor: f.ringColor.value,
@@ -468,6 +479,7 @@
     const f = els.form.elements;
     els.countdownOut.textContent = `${f.countdownSeconds.value} s`;
     els.brightnessOut.textContent = `${f.ringBrightness.value}%`;
+    els.burstCountOut.textContent = f.burstCount.value;
     const solid = f.ringMode.value === "solid";
     f.ringColor.disabled = !solid;
     els.ringColorField.classList.toggle("is-disabled", !solid);
@@ -480,6 +492,7 @@
       showToast("Settings aren't available right now.", true);
       return;
     }
+    app.burstCountEdited = false;
     fillForm(app.settings);
     els.settings.showModal();
   }
@@ -500,9 +513,11 @@
       ringBrightness: String(s.ringBrightness),
       gestureEnabled: String(s.gestureEnabled),
     });
+    if (app.burstCountEdited) body.set("burstCount", String(s.burstCount));
     try {
       app.settings = await api("/api/settings", { method: "POST", body });
       els.settings.close();
+      poll();
       showToast("Settings saved");
     } catch (err) {
       els.settingsError.textContent = err.message;
@@ -573,7 +588,8 @@
   els.openSettings.addEventListener("click", openSettings);
   els.settingsClose.addEventListener("click", closeSettings);
   els.form.addEventListener("submit", saveSettings);
-  els.form.addEventListener("input", () => {
+  els.form.addEventListener("input", (event) => {
+    if (event.target === els.form.elements.burstCount) app.burstCountEdited = true;
     updateForm();
     app.preview = formSettings();   // show colour and brightness on the ring while editing
     renderStatus();

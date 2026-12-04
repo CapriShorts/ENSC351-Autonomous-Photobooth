@@ -8,6 +8,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "booth_limits.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -42,6 +44,7 @@ typedef struct {
 
 typedef struct {
     int countdownSeconds;     // 1..10
+    int burstCount;           // BOOTH_BURST_MIN_COUNT..BOOTH_BURST_MAX_COUNT
     WebFlashMode flashMode;
     WebRingMode ringMode;
     uint8_t ringRed;
@@ -56,8 +59,10 @@ typedef struct {
 typedef struct {
     void (*getStatus)(WebStatus *status);
     void (*getSettings)(WebSettings *settings);
+    // Preserve the current burst count when updateBurstCount is false.
     // Return false and write a message into error to reject the settings.
-    bool (*applySettings)(const WebSettings *settings, char *error, int errorSize);
+    bool (*applySettings)(const WebSettings *settings, bool updateBurstCount,
+                          char *error, int errorSize);
     // Same as the capture button. Return false if busy.
     bool (*requestCapture)(void);
     // Same as the cancel button.
